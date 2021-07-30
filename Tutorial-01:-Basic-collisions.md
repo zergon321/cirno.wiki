@@ -215,3 +215,370 @@ win.Update()
 If you did everything properly, you should see something like this on the screen:
 
 ![image not found](https://raw.githubusercontent.com/zergon321/cirno/master/screenshots/shapes.png)
+
+The next step is to allow the user to choose a shape to control it. It can be implemented with command line flags. We'll need to add this code:
+
+```go
+const (
+	width     = 1280
+	height    = 720
+	moveSpeed = 400
+	turnSpeed = 400
+)
+
+var (
+	controlledShape string
+)
+
+// parseFlags parses the command line flags
+// and stores their values in global variables.
+func parseFlags() {
+	flag.StringVar(&controlledShape, "shape", "circle",
+		"The shape controlled during execution of the demo.")
+
+	flag.Parse()
+}
+
+func main() {
+	parseFlags()
+	pixelgl.Run(run)
+}
+```
+
+And after the shapes creation code we need to pick a shape depending on user's preference:
+
+```go
+// Choose a shape to control.
+var ctrlShape cirno.Shape
+
+switch controlledShape {
+case "circle":
+	ctrlShape = circle
+
+case "line":
+	ctrlShape = line
+
+case "rectangle":
+	ctrlShape = rect
+
+default:
+	fmt.Println("error: unknown shape type")
+	os.Exit(1)
+}
+```
+
+Now it's time to read user inputs to move and turn the controlled shape. Place this code after `win.Clear()` call:
+
+```go
+// Movement.
+movement := cirno.Zero()
+
+if win.Pressed(pixelgl.KeyUp) {
+	movement = movement.Add(cirno.Up())
+}
+
+if win.Pressed(pixelgl.KeyDown) {
+	movement = movement.Add(cirno.Down())
+}
+
+if win.Pressed(pixelgl.KeyLeft) {
+	movement = movement.Add(cirno.Left())
+}
+
+if win.Pressed(pixelgl.KeyRight) {
+	movement = movement.Add(cirno.Right())
+}
+
+// Turn.
+turn := 0.0
+
+if win.Pressed(pixelgl.KeyW) {
+	turn++
+}
+
+if win.Pressed(pixelgl.KeyX) {
+	turn--
+}
+
+if movement != cirno.Zero() || turn != 0.0 {
+	movement = movement.MultiplyByScalar(moveSpeed * deltaTime)
+	turn = turn * turnSpeed * deltaTime
+
+	ctrlShape.Move(movement)
+	ctrlShape.Rotate(turn)
+}
+```
+
+`cirno.Zero()` returns the zero vector with components {0.0; 0.0}. `cirno.Up()` returns the vector with components {0.0; 1.0}, `cirno.Left()` returns the vector with components {-1.0; 0.0} and so on. Vectors can be added using `Add()` function. To multiply vector by some `float64` number, use `MultiplyByScalar` function of the `Vector` type. `Move()` moves the shape in the specified direction and returns its new position. `Rotate()` rotates the shape at the specified angle in degrees and returns its new orientation (circle's orientation is always 0.0).
+
+Now the user is able to move and rotate any shape he picked (circle by default). Also please pay attention to `deltaTime`. All the activities that last more than one frame use this value to make gameplay independent from FPS. That's why movement and turn are both multiplied by `deltaTime`.
+
+If the user can move shapes, they can be overlapped by each other which means we need to detect it. Let's make all the non-overlapping shapes red and all the overlapping shapes green. Just place this code after the movement and rotation section:
+
+```go
+// Detect collisions.
+length := len(shapes)
+collidingShapes := cirno.Shapes{}
+
+for _, shape := range shapes {
+	shape.SetData(colors.Red)
+}
+
+for i := 0; i < length-1; i++ {
+	for j := i + 1; j < length; j++ {
+		overlap, err := cirno.ResolveCollision(
+			shapes[i], shapes[j], false)
+		handleError(err)
+
+		if overlap {
+			collidingShapes.Insert(
+				shapes[i], shapes[j])
+		}
+	}
+}
+
+for shape := range collidingShapes {
+	shape.SetData(colors.Green)
+}
+```
+
+First we create a hash set for colliding shapes using `cirno.Shapes` type. Then in the first loop we make all the shapes red assuming none of them are overlapping with each other. In the second loop we check all the possible combinations of shapes omitting duplicates (`shapes[i]` and `shapes[j]` is pretty much the same as `shapes[j]` and `shapes[i]`, the order is not important in the current case). To check two shapes for collision, we call `cirno.ResolveCollision()` for them. It takes shapes as first 2 arguments. The third argument is not essential for the present tutorial so just leave it `false` for now. `cirno.ResolveCollision()` asserts shape types and calls the necessary underlying method to check if the shapes are overlapping. In the aforecited code both overlapping shapes are added in the `collidingShapes` hash set. At last in the third loop all the colliding shapes are painted green. Now you can observe something like this:
+
+![image not found](https://raw.githubusercontent.com/zergon321/cirno/master/screenshots/overlap.png)
+
+The underlying methods for collision checking used by `cirno.ResolveCollision()` are `cirno.CollisionRectangleToCircle()`, `cirno.CollisionRectangleToCircle()`, `cirno.IntersectionLineToLine()`, etc. You can call them explicitly if you need it. All of them only take shapes of corresponding types as arguments and don't have the third parameter.
+
+As you can see, handling collisions with **Cirno** is not hard at all. In a real world example the shapes we performed operations on could be colliders, triggers, hitboxes, etc. Of course, there is much more **Cirno** can do. What described here is just basic stuff. You are welcome to look at the subsequent tutorials. The full source code is hidden under the spoiler below.
+
+<details>
+  <summary>Source code</summary>
+  
+  
+  ```go
+  package main
+
+import (
+	"flag"
+	"fmt"
+	"image/color"
+	"os"
+	"time"
+
+	"github.com/faiface/pixel"
+	"github.com/faiface/pixel/imdraw"
+	"github.com/faiface/pixel/pixelgl"
+	"github.com/zergon321/cirno"
+	colors "golang.org/x/image/colornames"
+)
+
+const (
+	width     = 1280
+	height    = 720
+	moveSpeed = 400
+	turnSpeed = 400
+)
+
+var (
+	controlledShape string
+)
+
+// parseFlags parses the command line flags
+// and stores their values in global variables.
+func parseFlags() {
+	flag.StringVar(&controlledShape, "shape", "circle",
+		"The shape controlled during execution of the demo.")
+
+	flag.Parse()
+}
+
+// drawShapes draws all the specified shapes
+// on the IMDraw canvas.
+func drawShapes(imd *imdraw.IMDraw, shapes []cirno.Shape) {
+	for _, shape := range shapes {
+		imd.Color = shape.Data().(color.RGBA)
+
+		switch obj := shape.(type) {
+		case *cirno.Line:
+			// P is the one end of the line segment,
+			// and Q is the other.
+			imd.Push(
+				pixel.V(obj.P().X, obj.P().Y),
+				pixel.V(obj.Q().X, obj.Q().Y),
+			)
+			imd.Line(2)
+
+		case *cirno.Circle:
+			imd.Push(pixel.V(obj.Center().X,
+				obj.Center().Y))
+			imd.Circle(obj.Radius(), 0)
+
+		case *cirno.Rectangle:
+			// Obtain the vertices of the rectangle.
+			vertices := obj.Vertices()
+
+			imd.Push(
+				pixel.V(vertices[0].X, vertices[0].Y),
+				pixel.V(vertices[1].X, vertices[1].Y),
+				pixel.V(vertices[2].X, vertices[2].Y),
+				pixel.V(vertices[3].X, vertices[3].Y),
+			)
+			imd.Polygon(0)
+		}
+	}
+}
+
+func run() {
+	// Create a new window.
+	cfg := pixelgl.WindowConfig{
+		Title:  "Cirno tutorial",
+		Bounds: pixel.R(0, 0, width, height),
+	}
+	win, err := pixelgl.NewWindow(cfg)
+	handleError(err)
+
+	// Setup physics.
+	rect, err := cirno.NewRectangle(
+		cirno.NewVector(540, 460), 120, 60, 30.0)
+	handleError(err)
+	circle, err := cirno.NewCircle(
+		cirno.NewVector(350, 250), 50)
+	handleError(err)
+	line, err := cirno.NewLine(
+		cirno.NewVector(800, 200),
+		cirno.NewVector(1200, 400))
+	handleError(err)
+
+	rect.SetData(colors.Red)
+	circle.SetData(colors.Red)
+	line.SetData(colors.Red)
+
+	shapes := []cirno.Shape{rect, circle, line}
+
+	// Choose a shape to control.
+	var ctrlShape cirno.Shape
+
+	switch controlledShape {
+	case "circle":
+		ctrlShape = circle
+
+	case "line":
+		ctrlShape = line
+
+	case "rectangle":
+		ctrlShape = rect
+
+	default:
+		fmt.Println("error: unknown shape type")
+		os.Exit(1)
+	}
+
+	// IMDraw to render shapes.
+	imd := imdraw.New(nil)
+
+	// Setup metrics.
+	last := time.Now()
+	fps := 0
+	perSecond := time.Tick(time.Second)
+
+	for !win.Closed() {
+		deltaTime := time.Since(last).Seconds()
+		last = time.Now()
+
+		win.Clear(colors.White)
+
+		// Movement.
+		movement := cirno.Zero()
+
+		if win.Pressed(pixelgl.KeyUp) {
+			movement = movement.Add(cirno.Up())
+		}
+
+		if win.Pressed(pixelgl.KeyDown) {
+			movement = movement.Add(cirno.Down())
+		}
+
+		if win.Pressed(pixelgl.KeyLeft) {
+			movement = movement.Add(cirno.Left())
+		}
+
+		if win.Pressed(pixelgl.KeyRight) {
+			movement = movement.Add(cirno.Right())
+		}
+
+		// Turn.
+		turn := 0.0
+
+		if win.Pressed(pixelgl.KeyW) {
+			turn++
+		}
+
+		if win.Pressed(pixelgl.KeyX) {
+			turn--
+		}
+
+		if movement != cirno.Zero() || turn != 0.0 {
+			movement = movement.MultiplyByScalar(moveSpeed * deltaTime)
+			turn = turn * turnSpeed * deltaTime
+
+			ctrlShape.Move(movement)
+			ctrlShape.Rotate(turn)
+		}
+
+		// Detect collisions.
+		length := len(shapes)
+		collidingShapes := cirno.Shapes{}
+
+		for _, shape := range shapes {
+			shape.SetData(colors.Red)
+		}
+
+		for i := 0; i < length-1; i++ {
+			for j := i + 1; j < length; j++ {
+				overlap, err := cirno.ResolveCollision(
+					shapes[i], shapes[j], false)
+				handleError(err)
+
+				if overlap {
+					collidingShapes.Insert(
+						shapes[i], shapes[j])
+				}
+			}
+		}
+
+		for shape := range collidingShapes {
+			shape.SetData(colors.Green)
+		}
+
+		// Draw shapes.
+		imd.Clear()
+		drawShapes(imd, shapes)
+		imd.Draw(win)
+
+		win.Update()
+
+		fps++
+
+		select {
+		case <-perSecond:
+			win.SetTitle(fmt.Sprintf("%s | FPS: %d | dt: %f",
+				cfg.Title, fps, deltaTime))
+			fps = 0
+
+		default:
+		}
+	}
+}
+
+func main() {
+	parseFlags()
+	pixelgl.Run(run)
+}
+
+func handleError(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+  ```
+  
+</details>
